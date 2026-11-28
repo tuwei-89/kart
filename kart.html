@@ -1219,6 +1219,9 @@
     .garage-panel.collapsed .dex-count { margin-left: 8px; }
     /* 賽道紀錄 */
     .rec-table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 14px; }
+    .rec-tabs { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; margin-top: 12px; }
+    .rec-tab { background: #1e293b; color: var(--rc); border: 1px solid #334155; border-bottom: 3px solid var(--rc); border-radius: 8px; padding: 5px 12px; font-weight: 900; font-size: 13px; cursor: pointer; }
+    .rec-tab.on { background: #0f172a; box-shadow: 0 0 10px var(--rc); }
     .rec-table th { color: #94a3b8; font-size: 12px; font-weight: 800; padding: 4px 6px; border-bottom: 1px solid #334155; }
     .rec-table td { padding: 7px 6px; border-bottom: 1px solid #1e293b; font-weight: 800; }
     .rec-table td.tn { text-align: left; color: #e2e8f0; }
@@ -1595,9 +1598,10 @@
 
   <!-- 賽道紀錄 -->
   <div id="records-panel" class="g-overlay hidden">
-    <div class="d-card" style="width:860px">
+    <div class="d-card" style="width:min(980px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto">
       <div class="g-title" style="margin:0; color:#fbbf24">🏆 賽道紀錄</div>
-      <div class="d-sub">「練習賽」是只有自己一台車；「比賽」是有對手的比賽（AI 或連線，個人賽、團體賽都算）。單圈取最快的一圈，總時間要跑完 3 圈才算。</div>
+      <div class="d-sub">依車的稀有度分開記，同等級的車才比。「練習賽」是只有自己一台車；「比賽」是有對手的比賽（AI 或連線）。單圈取最快的一圈，總時間要跑完 3 圈才算。北極星（開發者專屬）不列入紀錄。</div>
+      <div class="rec-tabs" id="recTabs"></div>
       <table class="rec-table" id="recTable"></table>
       <div style="margin-top:16px"><button class="g-btn" id="recClose">關閉</button></div>
     </div>
@@ -8583,22 +8587,48 @@
       document.getElementById('settlement-modal').classList.add('active');
     }
 
-    // ---------- 賽道紀錄：練習賽（只有自己）和比賽（有 AI 或連線）分開記 ----------
+    // ---------- 賽道紀錄：練習賽（只有自己）、比賽（有 AI 或連線）、道具賽分開記；再依車的稀有度分開 ----------
+    // 北極星（開發者專屬）不列入紀錄
+    const REC_RARS = ['starter', 'common', 'rare', 'epic', 'mythic', 'legendary', 'celestial'];
+    const recRarName = r => r === 'starter' ? '起始車' : (RARITIES[r] ? RARITIES[r].name : r);
+    function recordRarOf(carId) {
+      const b = carBase(carId), c = CAR_CATALOG[b];
+      if (!c) return 'starter';
+      if (c.exclusive) return null; // 北極星：不列入
+      return c.starter ? 'starter' : c.rarity;
+    }
     function trackRecordCat() { if (itemRace && itemRace.on) return 'item'; return raceMode === 'practice' && !net.inRace ? 'practice' : 'race'; }
     function trackRecords(trackId) {
       if (!gameData.records || typeof gameData.records !== 'object') gameData.records = {};
       const all = gameData.records[trackId] || (gameData.records[trackId] = {});
       // 舊存檔只有比賽的最佳單圈（bestLaps）：搬進比賽紀錄
-      if (!all.race && gameData.bestLaps && gameData.bestLaps[trackId]) all.race = { lap: gameData.bestLaps[trackId] };
+      if (!all.race && !all.r && gameData.bestLaps && gameData.bestLaps[trackId]) all.race = { lap: gameData.bestLaps[trackId] };
+      // 舊紀錄（沒分稀有度）：依當時開的車分到各稀有度；北極星的丟掉；沒記車款的放「起始車」以外的舊紀錄區
+      if (!all.r) {
+        all.r = {};
+        for (const cat of ['practice', 'race', 'item']) {
+          const o = all[cat]; if (!o) continue;
+          for (const key of ['lap', 'total']) {
+            if (!o[key]) continue;
+            const rar = o[key + 'Car'] ? recordRarOf(o[key + 'Car']) : 'legacy';
+            if (!rar) continue;
+            const slot = ((all.r[rar] = all.r[rar] || {})[cat] = all.r[rar][cat] || {});
+            if (!slot[key] || o[key] < slot[key]) { slot[key] = o[key]; slot[key + 'Car'] = o[key + 'Car']; slot[key + 'Date'] = o[key + 'Date']; }
+          }
+        }
+      }
       return all;
     }
+    // 某條賽道、某個稀有度的紀錄（{ practice, race, item }）
+    function trackRecordsRar(trackId, rar) { const all = trackRecords(trackId); return (all.r[rar] = all.r[rar] || {}); }
     function updateTrackRecords() {
       const cat = trackRecordCat();
-      const all = trackRecords(SELECTED_TRACK_ID);
-      const r = all[cat] || (all[cat] = {});
+      const rar = recordRarOf(gameData.selectedCar);
+      if (!rar) return { cat, skip: true }; // 北極星不列入紀錄
+      const r = (trackRecordsRar(SELECTED_TRACK_ID, rar))[cat] || ((trackRecordsRar(SELECTED_TRACK_ID, rar))[cat] = {});
       const lap = playerKart.lapTimes.length ? Math.min(...playerKart.lapTimes) : Infinity;
       const total = playerKart.isFinished && playerKart.totalLaps === 3 ? playerKart.finishTime : Infinity; // 總時間只算完整的 3 圈
-      const out = { cat, lapNew: false, totalNew: false };
+      const out = { cat, rar, lapNew: false, totalNew: false };
       const today = taipeiDate();
       if (isFinite(lap) && (!r.lap || lap < r.lap)) { out.lapNew = true; out.lapOld = r.lap; r.lap = lap; r.lapCar = gameData.selectedCar; r.lapDate = today; }
       if (isFinite(total) && (!r.total || total < r.total)) { out.totalNew = true; out.totalOld = r.total; r.total = total; r.totalCar = gameData.selectedCar; r.totalDate = today; }
@@ -8606,31 +8636,45 @@
       return out;
     }
     function recordNoteHtml(rec) {
-      const name = { practice: '練習賽', item: '道具賽' }[rec.cat] || '比賽';
+      if (rec.skip) return '🌟 北極星是開發者專屬車，不列入賽道紀錄';
+      const name = ({ practice: '練習賽', item: '道具賽' }[rec.cat] || '比賽') + `（${recRarName(rec.rar)}）`;
       const part = (label, val, isNew) => val ? `${label} ${formatTime(val)}${isNew ? ' 🎉新紀錄' : ''}` : `${label} --`;
       return `🏆 ${name}紀錄：${part('單圈', rec.lap, rec.lapNew)}　${part('總時間', rec.total, rec.totalNew)}`;
     }
     function renderHudTargets() {
-      const r = (trackRecords(SELECTED_TRACK_ID))[trackRecordCat()] || {};
+      const rar = recordRarOf(gameData.selectedCar);
+      const r = rar ? ((trackRecordsRar(SELECTED_TRACK_ID, rar))[trackRecordCat()] || {}) : {};
       const parts = [];
       if (ghostLapTime) parts.push(`🧠 AI 最佳線: ${formatTime(ghostLapTime)}`);
-      if (r.lap) parts.push(`🏆 ${{ practice: '練習', item: '道具賽' }[trackRecordCat()] || '比賽'}紀錄: ${formatTime(r.lap)}`);
+      if (r.lap) parts.push(`🏆 ${recRarName(rar)}${{ practice: '練習', item: '道具賽' }[trackRecordCat()] || '比賽'}紀錄: ${formatTime(r.lap)}`);
       document.getElementById('hudTargetLap').textContent = parts.join('　');
     }
+    let recTab = null;
     function renderRecordsPanel() {
+      if (!recTab) recTab = recordRarOf(gameData.selectedCar) || 'celestial';
       const cell = (r, key) => {
         if (!r || !r[key]) return '<td class="none">--</td>';
         const car = r[key + 'Car'] && CAR_CATALOG[r[key + 'Car']] ? CAR_CATALOG[r[key + 'Car']].name : '';
         return `<td><span class="rt">${formatTime(r[key])}</span>${car ? `<span class="rc">${escapeHtml(car)}${r[key + 'Date'] ? '・' + r[key + 'Date'] : ''}</span>` : ''}</td>`;
       };
-      let html = '<tr><th style="text-align:left">賽道</th><th>練習賽・單圈</th><th>練習賽・總時間</th><th>比賽・單圈</th><th>比賽・總時間</th></tr>';
+      const hasLegacy = Object.keys(TRACKS).some(id => trackRecords(id).r.legacy);
+      const tabs = REC_RARS.concat(hasLegacy ? ['legacy'] : []);
+      document.getElementById('recTabs').innerHTML = tabs.map(r => {
+        const css = r === 'starter' || r === 'legacy' ? '#94a3b8' : RARITIES[r].css;
+        return `<button class="rec-tab${r === recTab ? ' on' : ''}" data-rt="${r}" style="--rc:${css}">${r === 'legacy' ? '舊紀錄' : recRarName(r)}</button>`;
+      }).join('');
+      let html = '<tr><th style="text-align:left">賽道</th><th>練習賽・單圈</th><th>練習賽・總時間</th><th>比賽・單圈</th><th>比賽・總時間</th><th>道具賽・單圈</th></tr>';
       for (const [id, t] of Object.entries(TRACKS)) {
-        const all = trackRecords(id);
-        html += `<tr class="${id === SELECTED_TRACK_ID ? 'cur' : ''}"><td class="tn">${escapeHtml(t.name)}${id === SELECTED_TRACK_ID ? '（目前）' : ''}</td>${cell(all.practice, 'lap')}${cell(all.practice, 'total')}${cell(all.race, 'lap')}${cell(all.race, 'total')}</tr>`;
+        const R = trackRecordsRar(id, recTab);
+        html += `<tr class="${id === SELECTED_TRACK_ID ? 'cur' : ''}"><td class="tn">${escapeHtml(t.name)}${id === SELECTED_TRACK_ID ? '（目前）' : ''}</td>${cell(R.practice, 'lap')}${cell(R.practice, 'total')}${cell(R.race, 'lap')}${cell(R.race, 'total')}${cell(R.item, 'lap')}</tr>`;
       }
       document.getElementById('recTable').innerHTML = html;
       document.getElementById('records-panel').classList.remove('hidden');
     }
+    document.getElementById('recTabs').addEventListener('click', e => {
+      const b = e.target.closest('[data-rt]'); if (!b) return;
+      recTab = b.dataset.rt; renderRecordsPanel();
+    });
     document.getElementById('btnOpenRecords').addEventListener('click', renderRecordsPanel);
     document.getElementById('tmClose').addEventListener('click', () => closeTrackMenu());
     document.getElementById('recClose').addEventListener('click', () => document.getElementById('records-panel').classList.add('hidden'));
@@ -8678,7 +8722,7 @@
       const myBestLap = playerKart.lapTimes.length ? Math.min(...playerKart.lapTimes) : Infinity;
       if (!gameData.bestLaps) gameData.bestLaps = {};
       const oldBest = gameData.bestLaps[SELECTED_TRACK_ID];
-      if (isFinite(myBestLap) && (!oldBest || myBestLap < oldBest)) {
+      if (isFinite(myBestLap) && recordRarOf(gameData.selectedCar) && (!oldBest || myBestLap < oldBest)) { // 北極星不列入
         gameData.bestLaps[SELECTED_TRACK_ID] = myBestLap;
         if (oldBest) { earnedCoins += 60; bonusNotes.push('破個人紀錄 +60'); }
       }
@@ -8859,7 +8903,8 @@
       Object.entries(TRACKS).forEach(([id, t]) => {
         const card = document.createElement('div');
         card.className = 'tm-card' + (id === SELECTED_TRACK_ID ? ' active' : '');
-        const rec = (gameData.records && gameData.records[id]) || {};
+        const curRar = recordRarOf(gameData.selectedCar);
+        const rec = curRar ? trackRecordsRar(id, curRar) : {};
         const best = rec.race && rec.race.lap ? formatTime(rec.race.lap) : '--';
         const bestP = rec.practice && rec.practice.lap ? formatTime(rec.practice.lap) : '--';
         card.innerHTML = `<canvas width="220" height="130"></canvas>
