@@ -1632,7 +1632,7 @@
       <div class="pm-row"><span>總音量</span><input type="range" id="pmVol" min="0" max="100"><b id="pmVolV"></b></div>
       <div class="pm-row"><span>引擎聲</span><input type="range" id="pmEng" min="0" max="100"><b id="pmEngV"></b></div>
       <div class="pm-row"><span>搞笑語音</span><button class="g-btn gray pm-tg" id="pmVoice"></button><span>提示</span><button class="g-btn gray pm-tg" id="pmAlerts"></button><span>全螢幕</span><button class="g-btn gray pm-tg" id="pmFull">F</button></div>
-      <div class="pm-row"><span>按鍵說明</span><button class="g-btn gray pm-tg" id="pmHint"></button><span>小地圖</span><button class="g-btn gray pm-tg" id="pmMap"></button></div>
+      <div class="pm-row"><span>按鍵說明</span><button class="g-btn gray pm-tg" id="pmHint"></button><span>小地圖</span><button class="g-btn gray pm-tg" id="pmMap"></button><span>雙甩</span><button class="g-btn gray pm-tg" id="pmDD"></button></div>
       <div class="pm-sec">⌨️ 按鍵（點「改」再按新的鍵；「＋」可以多加一個鍵）</div>
       <div id="pmKeys"></div>
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px">
@@ -1882,7 +1882,8 @@
     // 真人甩尾操作：Shift＋方向起甩；之後「同方向按住」延續＋調角度、「按反方向」斷胎結束、方向放開 DRIFT_NEUTRAL_END 秒自己結束
     // 甩尾中再按一次 Shift = 雙甩：按住期間車尾一直甩（DD_HOLD_SPIN rad/s），最多 DD_HOLD_MAX 秒 → 按越久甩越多
     const DRIFT_BREAK_STEER = 0.3, DRIFT_BREAK_TIME = 0.05, DRIFT_NEUTRAL_END = 0.35;
-    const DD_HOLD_SPIN = 2.4, DD_HOLD_MAX = 0.25, DD_TAP_MIN = 0.05;
+    const DD_HOLD_SPIN = 2.4, DD_HOLD_MAX = 0.25, DD_TAP_MIN = 0.1; // Shift 要真的放開 0.1 秒以上再按才算雙甩（擋誤觸）
+    const DD_MIN_DRIFT = 0.25; // 起甩後至少 0.25 秒才能雙甩（擋「點一下起甩又馬上按住」被當成第二下）
     // 雙甩力道：看放開 Shift 多久 —— 快點一下（DD_WIN_MIN）= 輕甩 DD_POW_MIN，放久一點（DD_WIN_MAX）= 全力
     const DD_POW_MIN = 0.25;
     function ddPower(gap) { return DD_POW_MIN + (1 - DD_POW_MIN) * Math.max(0, Math.min(1, (gap - DD_WIN_MIN) / (DD_WIN_MAX - DD_WIN_MIN))); }
@@ -7496,7 +7497,7 @@
               this.ddHold = 0; this.exitDrift(true);
             } else {
               // 甩尾中再按一次 Shift → 雙甩；按住期間車尾一直甩
-              if (input.drift && !this.prevDriftKey && (this.shiftUpT || 0) >= DD_TAP_MIN && this.ddCd <= 0 && sd > 0.1) {
+              if (input.drift && !this.prevDriftKey && (this.shiftUpT || 0) >= DD_TAP_MIN && this.driftTime >= DD_MIN_DRIFT && this.ddCd <= 0 && sd > 0.1 && gameData.doubleDrift !== false) {
                 this.ddHold = 0.0001;
                 this.dragT = 0;
                 this.ddSnapT = 0; this.ddSnapDir = this.driftDir * 0.7;
@@ -13366,6 +13367,7 @@
       document.getElementById('pmAlerts').textContent = gameData.hudAlerts === 'off' ? '關' : '開';
       document.getElementById('pmHint').textContent = gameData.hudHint === 'off' ? '關' : '開';
       document.getElementById('pmMap').textContent = MAP_POS_NAME[mapPos()];
+      document.getElementById('pmDD').textContent = gameData.doubleDrift === false ? '關' : '開';
       let html = '';
       for (const [a, label] of KEY_ACTIONS) {
         const wait = keyCapture && keyCapture.action === a;
@@ -13413,6 +13415,10 @@
     document.getElementById('pmEng').addEventListener('change', () => saveGameData());
     document.getElementById('pmVoice').addEventListener('click', () => { gameData.uncleVoice = gameData.uncleVoice === false; saveGameData(); renderPauseMenu(); });
     document.getElementById('pmHint').addEventListener('click', () => { gameData.hudHint = gameData.hudHint === 'off' ? 'on' : 'off'; saveGameData(); applyHudLayout(); renderPauseMenu(); });
+    document.getElementById('pmDD').addEventListener('click', () => {
+      gameData.doubleDrift = gameData.doubleDrift === false; saveGameData(); renderPauseMenu();
+      showToast(gameData.doubleDrift === false ? '雙甩已關閉：甩尾中再按 Shift 不會觸發' : '雙甩已開啟', 2200);
+    });
     document.getElementById('pmMap').addEventListener('click', () => { gameData.mapPos = MAP_POS[(MAP_POS.indexOf(mapPos()) + 1) % MAP_POS.length]; saveGameData(); applyHudLayout(); renderPauseMenu(); });
     document.getElementById('pmAlerts').addEventListener('click', () => { gameData.hudAlerts = gameData.hudAlerts === 'off' ? 'on' : 'off'; saveGameData(); applyHudAlerts(); renderPauseMenu(); });
     document.getElementById('pmFull').addEventListener('click', () => toggleGameFullscreen());
