@@ -1397,7 +1397,7 @@
         • <kbd>Space</kbd>／<kbd>Ctrl</kbd> 氮氣 ｜ <kbd>F</kbd> 全螢幕<br>
         • <kbd>L</kbd> 最佳行車線 ｜ <kbd>1</kbd>~<kbd>4</kbd> 表情<br>
         • <kbd>R</kbd> 回到檢查點 ｜ <kbd>Esc</kbd> 選單（音量、改鍵）<br>
-        • 甩尾中方向按住、<kbd>Shift</kbd> 放開馬上再按 → 雙甩（急 U 彎）<br>
+        • 甩尾：同方向按住延續、按反方向斷胎；甩尾中再按 <kbd>Shift</kbd> → 雙甩（按越久甩越多）<br>
         • <kbd>E</kbd> 使用道具（道具賽）<br>
         <span style="color:#64748b">（這張說明可以在 Esc 選單關掉）</span>
       </div>
@@ -1878,7 +1878,11 @@
     const DD_WIN_MIN = 0.05, DD_WIN_MAX = 0.2, DD_COOLDOWN = 0.4, DD_SPEED_LOSS = 0.05;
     // 雙甩 = 甩車尾：車頭轉速瞬間加 DD_SPIN（rad/s），以 DD_SPIN_TAU 秒慢慢退掉（總共多轉約 DD_SPIN×DD_SPIN_TAU）；
     // 行進方向不直接改，靠側滑角變大後自己追上去 → 車尾真的甩出去、再被拉回來
-    const DD_SPIN = 3.2, DD_SPIN_TAU = 0.14;
+    const DD_SPIN = 3.2, DD_SPIN_TAU = 0.06; // 放開 Shift 後甩的力道多快退掉（越小越乾脆）
+    // 真人甩尾操作：Shift＋方向起甩；之後「同方向按住」延續＋調角度、「按反方向」斷胎結束、方向放開 DRIFT_NEUTRAL_END 秒自己結束
+    // 甩尾中再按一次 Shift = 雙甩：按住期間車尾一直甩（DD_HOLD_SPIN rad/s），最多 DD_HOLD_MAX 秒 → 按越久甩越多
+    const DRIFT_BREAK_STEER = 0.3, DRIFT_BREAK_TIME = 0.05, DRIFT_NEUTRAL_END = 0.35;
+    const DD_HOLD_SPIN = 2.4, DD_HOLD_MAX = 0.25, DD_TAP_MIN = 0.05;
     // 雙甩力道：看放開 Shift 多久 —— 快點一下（DD_WIN_MIN）= 輕甩 DD_POW_MIN，放久一點（DD_WIN_MAX）= 全力
     const DD_POW_MIN = 0.25;
     function ddPower(gap) { return DD_POW_MIN + (1 - DD_POW_MIN) * Math.max(0, Math.min(1, (gap - DD_WIN_MIN) / (DD_WIN_MAX - DD_WIN_MIN))); }
@@ -7340,7 +7344,7 @@
         this.draftBoostTimer = 0;
         this.inDraft = false;
         this.catchUp = 0;
-        this.ddRelease = 0; this.ddSpin = 0; this.ddCd = 0; this.ddFlash = 0; this.dragT = 0;
+        this.ddHold = 0; this.ddSpin = 0; this.ddCd = 0; this.ddFlash = 0; this.dragT = 0; this.shiftUpT = 0; this.prevDriftKey = false;
         this.driftGain = 0; this.driftTanks = 0; this.gaugeBurst = 0; this.wallLoss = 0;
         this.padBoostTimer = 0;
         this.slopeAlong = 0;
@@ -7442,7 +7446,7 @@
         this.draftBoostTimer = 0;
         this.inDraft = false;
         this.catchUp = 0;
-        this.ddRelease = 0; this.ddSpin = 0; this.ddCd = 0; this.ddFlash = 0; this.dragT = 0;
+        this.ddHold = 0; this.ddSpin = 0; this.ddCd = 0; this.ddFlash = 0; this.dragT = 0; this.shiftUpT = 0; this.prevDriftKey = false;
         this.driftGain = 0; this.driftTanks = 0; this.gaugeBurst = 0; this.wallLoss = 0;
         this.padBoostTimer = 0;
         this.slopeAlong = 0;
@@ -7473,38 +7477,48 @@
           this.dragT = 0;
           this.exitAlignTimer = 0;
           this.driftGain = 0; this.driftTanks = 0;
-          this.ddRelease = 0;
+          this.ddHold = 0; this.breakT = 0; this.neutralT = 0;
         }
         if (this.isDrifting) {
           this.driftTime += dt;
           this.dragT = (this.dragT || 0) + dt;
           if (planarSpeed < 8) {
             this.exitDrift(true);
-          } else if (!input.drift) {
-            if (!this.isPlayer) this.exitDrift(true); // AI：放開就結束（AI 的路線是照這樣調的）
-            else {
-              // 真人：短暫放開先保持甩尾姿勢，DD_WIN_MAX 內再按就是雙甩；超過才真的結束甩尾
-              this.ddRelease = (this.ddRelease || 0) + dt;
-              if (this.ddRelease > DD_WIN_MAX) { this.ddRelease = 0; this.exitDrift(true); }
-            }
-          } else if (this.ddRelease > 0) {
-            const gap = this.ddRelease;
-            this.ddRelease = 0;
-            if (gap >= DD_WIN_MIN && this.ddCd <= 0 && Math.sign(input.steer) === this.driftDir && Math.abs(input.steer) > 0.1) {
-              // 雙甩：甩車尾（力道看放開多久）
-              this.ddPow = ddPower(gap);
-              this.ddSpin = DD_SPIN * this.ddPow;
-              this.ddSlipT = 0.45 * this.ddPow;
-              this.dragT = 0;
-              this.ddSnapT = 0; this.ddSnapDir = this.driftDir * this.ddPow;
-              if (this.isPlayer && this.ddPow > 0.7) cameraShakeTimer = Math.max(cameraShakeTimer, 0.08);
-              this.ddCd = DD_COOLDOWN;
-              this.ddFlash = 0.7;
-              this.ddCount = (this.ddCount || 0) + 1;
-              this.ddCut = DD_SPEED_LOSS;
+          } else if (!this.isPlayer) {
+            if (!input.drift) this.exitDrift(true); // AI：放開甩尾鍵就結束（AI 的路線是照這樣調的）
+          } else {
+            const sd = input.steer * this.driftDir; // >0 同方向、<0 反方向
+            // 反方向：斷胎
+            this.breakT = sd < -DRIFT_BREAK_STEER ? (this.breakT || 0) + dt : 0;
+            // 方向放開：過一下自己結束
+            this.neutralT = Math.abs(input.steer) < 0.1 ? (this.neutralT || 0) + dt : 0;
+            if (this.breakT > DRIFT_BREAK_TIME || this.neutralT > DRIFT_NEUTRAL_END) {
+              this.ddHold = 0; this.exitDrift(true);
+            } else {
+              // 甩尾中再按一次 Shift → 雙甩；按住期間車尾一直甩
+              if (input.drift && !this.prevDriftKey && (this.shiftUpT || 0) >= DD_TAP_MIN && this.ddCd <= 0 && sd > 0.1) {
+                this.ddHold = 0.0001;
+                this.dragT = 0;
+                this.ddSnapT = 0; this.ddSnapDir = this.driftDir * 0.7;
+                this.ddCd = DD_COOLDOWN;
+                this.ddFlash = 0.7;
+                this.ddCount = (this.ddCount || 0) + 1;
+                this.ddCut = DD_SPEED_LOSS;
+              }
+              if (this.ddHold > 0) {
+                if (input.drift && this.ddHold < DD_HOLD_MAX) {
+                  this.ddHold += dt;
+                  this.ddSpin = DD_HOLD_SPIN;      // 按著：持續甩
+                  this.ddSlipT = 0.35;
+                  if (this.ddHold > DD_HOLD_MAX * 0.7 && this.isPlayer) cameraShakeTimer = Math.max(cameraShakeTimer, 0.06);
+                } else this.ddHold = 0;           // 放開或到上限：慢慢收（ddSpin 在動力學裡衰減）
+              }
             }
           }
         }
+        // 記錄 Shift 狀態（判斷「再按一次」）
+        this.shiftUpT = input.drift ? 0 : (this.shiftUpT || 0) + dt;
+        this.prevDriftKey = !!input.drift;
 
         // 抓地力狀態
         if (this.wallGripTimer > 0) {
@@ -10044,7 +10058,7 @@
     // 遊戲放上網之後，把網址填在這裡（例如 'https://你的帳號.github.io/kart/kart.html'），
     // 這樣就算你是從自己電腦的檔案開遊戲，產生的邀請連結也會指向網路上的版本
     const GAME_URL = '';
-    const NET_PREFIX = 'mofish-kart-v17-'; // v17：雙甩改成放開不斷甩、甩車尾；v16：爆氣、擦牆收回集氣、撞牆減速加重；v15：雙甩力道看放開長短；v14：雙甩加大、甩車身；v13：坡度影響極速、三張山道新圖；v12：雙甩、AI 新增星曜等級；v11：房間制（AI 名單、各自難度、1v1～4v4）；v10：拖飄越拖越快；v9：落後第一名的真人有後追補速；v8：新傳說車黑騎士；v7：特色車數值依個性重新分配；v6：六台特色車升神話；v5：星耀新車、專屬機制狀態旗標（v4 加入道具賽），跟舊版不互通
+    const NET_PREFIX = 'mofish-kart-v18-'; // v18：甩尾同方向延續、反方向斷胎、雙甩按越久甩越多；v17：雙甩改成放開不斷甩、甩車尾；v16：爆氣、擦牆收回集氣、撞牆減速加重；v15：雙甩力道看放開長短；v14：雙甩加大、甩車身；v13：坡度影響極速、三張山道新圖；v12：雙甩、AI 新增星曜等級；v11：房間制（AI 名單、各自難度、1v1～4v4）；v10：拖飄越拖越快；v9：落後第一名的真人有後追補速；v8：新傳說車黑騎士；v7：特色車數值依個性重新分配；v6：六台特色車升神話；v5：星耀新車、專屬機制狀態旗標（v4 加入道具賽），跟舊版不互通
     const NET_SEND_INTERVAL = 0.05;
     const NET_INTERP_DELAY = 100;
     const MAX_RACERS = 8;
