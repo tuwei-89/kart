@@ -1465,6 +1465,10 @@
       <span class="debug-label">Kart Type:</span>
       <span class="debug-val" id="dbgKartType">balanced</span>
     </div>
+    <div class="debug-row">
+      <span class="debug-label">FPS:</span>
+      <span class="debug-val" id="dbgFps">--</span>
+    </div>
   </div>
 
   <!-- 賽車車庫大廳畫面 (Garage Screen)：左邊圖鑑、中間 3D 展示台、右邊屬性與強化 -->
@@ -1479,7 +1483,7 @@
         <button class="gh-btn" id="btnOpenMerge">⚗️ 合成</button>
         <button class="gh-btn" id="btnOpenRecords">🏆 賽道紀錄</button>
         <button class="gh-btn" id="btnOpenDaily">📅 連續登入 <b id="ghStreak">0/7</b></button>
-        <button class="gh-btn" id="btnFxQuality">✨ 特效：高</button>
+        <button class="gh-btn" id="btnFxQuality" title="自動：依顯卡和實際幀數決定">🖥️ 畫質：自動</button>
         <button class="gh-btn" id="btnHudAlerts">💬 提示：開</button>
         <button class="gh-btn" id="btnSound">🔊 音效：開</button>
         <button class="gh-btn" id="btnMusic">🎵 音樂：開</button>
@@ -1637,6 +1641,7 @@
       <div class="pm-row"><span>引擎聲</span><input type="range" id="pmEng" min="0" max="100"><b id="pmEngV"></b></div>
       <div class="pm-row"><span>搞笑語音</span><button class="g-btn gray pm-tg" id="pmVoice"></button><span>提示</span><button class="g-btn gray pm-tg" id="pmAlerts"></button><span>全螢幕</span><button class="g-btn gray pm-tg" id="pmFull">F</button></div>
       <div class="pm-row"><span>按鍵說明</span><button class="g-btn gray pm-tg" id="pmHint"></button><span>小地圖</span><button class="g-btn gray pm-tg" id="pmMap"></button><span>雙甩</span><button class="g-btn gray pm-tg" id="pmDD"></button></div>
+      <div class="pm-row"><span>畫質</span><button class="g-btn gray pm-tg" id="pmGfx"></button><span>幀數上限</span><button class="g-btn gray pm-tg" id="pmFps"></button></div>
       <div class="pm-sec">⌨️ 按鍵（點「改」再按新的鍵；「＋」可以多加一個鍵）</div>
       <div id="pmKeys"></div>
       <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px">
@@ -2294,9 +2299,31 @@
     scene.fog = new THREE.Fog(0x87ceeb, 150, 700);
 
     const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.2, 1000);
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    // ---------- 畫質：自動（偵測顯卡＋實際幀數）／高／中／低 ----------
+    const GFX_NAME = { high: '高', mid: '中', low: '低' };
+    const GPU_INFO = (() => {
+      try {
+        const c = document.createElement('canvas'), gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+        if (!gl) return { name: '', soft: true };
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const name = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : '';
+        const lose = gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext();
+        return { name, soft: /swiftshader|llvmpipe|software|basic render/i.test(name) };
+      } catch (e) { return { name: '', soft: false }; }
+    })();
+    function gfxDetect() {
+      if (GPU_INFO.soft) return 'low';                                     // 沒開硬體加速：CPU 在畫
+      if (/nvidia|geforce|rtx|gtx|radeon rx|radeon pro|arc a/i.test(GPU_INFO.name)) return 'high'; // 獨立顯卡
+      return 'mid';                                                         // 內顯（Intel UHD／Iris、AMD 內顯…）或認不出來
+    }
+    function gfxLevel() {
+      if (gameData.gfx === 'high' || gameData.gfx === 'mid' || gameData.gfx === 'low') return gameData.gfx;
+      return gameData.gfxAuto === 'high' || gameData.gfxAuto === 'mid' || gameData.gfxAuto === 'low' ? gameData.gfxAuto : gfxDetect();
+    }
+    const GFX_AT_LOAD = gfxLevel();
+    const renderer = new THREE.WebGLRenderer({ antialias: GFX_AT_LOAD === 'high', powerPreference: 'high-performance' });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
@@ -3109,6 +3136,7 @@
         return ((t ^ t >>> 14) >>> 0) / 4294967296;
       };
     }
+    const decorMeshes = []; // 路邊裝飾（畫質切換時開關陰影）
     (function buildDecorations() {
       const rand = mulberry32(SELECTED_TRACK_ID.length * 9973 + 17);
       const margin = 90;
@@ -3124,7 +3152,9 @@
         return true;
       }
       const decor = THEME.decor;
-      const target = decor === 'buildings' ? 110 : 170;
+      const target = Math.round((decor === 'buildings' ? 110 : 170) * (GFX_AT_LOAD === 'low' ? 0.5 : 1)); // 低畫質：裝飾減半
+      const parts = new Map(); // 同一組幾何＋材質 → 一個 InstancedMesh
+      const bMats = new Map(); // 大樓：同樣窗戶排數的共用一個材質
       let placed = 0, tries = 0;
 
       const trunkGeo = new THREE.CylinderGeometry(0.5, 0.7, 3, 6);
@@ -3187,19 +3217,39 @@
           }
         } else if (decor === 'buildings') {
           const w = 12 + rand() * 14, d = 12 + rand() * 14, h = 14 + rand() * 50;
-          const mat = new THREE.MeshStandardMaterial({ color: 0x334155, emissive: 0xffffff, emissiveMap: windowTex.clone(), emissiveIntensity: 0.9, map: windowTex.clone(), roughness: 0.7 });
-          mat.emissiveMap.needsUpdate = true; mat.map.needsUpdate = true;
-          mat.map.repeat.set(Math.round(w / 6), Math.round(h / 12));
-          mat.emissiveMap.repeat.copy(mat.map.repeat);
+          const rx = Math.round(w / 6), ry = Math.round(h / 12), mk = rx + 'x' + ry;
+          let mat = bMats.get(mk);
+          if (!mat) {
+            mat = new THREE.MeshStandardMaterial({ color: 0x334155, emissive: 0xffffff, emissiveMap: windowTex.clone(), emissiveIntensity: 0.9, map: windowTex.clone(), roughness: 0.7 });
+            mat.emissiveMap.needsUpdate = true; mat.map.needsUpdate = true;
+            mat.map.repeat.set(rx, ry);
+            mat.emissiveMap.repeat.copy(mat.map.repeat);
+            bMats.set(mk, mat);
+          }
           const b = new THREE.Mesh(boxGeo, mat); b.scale.set(w, h, d); b.position.y = h / 2;
           g.add(b);
         }
         g.position.set(x, 0, z);
         g.rotation.y = rand() * Math.PI * 2;
         if (decor !== 'buildings') g.scale.setScalar(sc);
-        g.traverse(o => { if (o.isMesh) o.castShadow = decor !== 'buildings'; });
-        scene.add(g);
+        g.updateMatrixWorld(true);
+        g.traverse(o => {
+          if (!o.isMesh) return;
+          const key = o.geometry.uuid + '|' + o.material.uuid;
+          if (!parts.has(key)) parts.set(key, { geo: o.geometry, mat: o.material, list: [] });
+          parts.get(key).list.push(o.matrixWorld.clone());
+        });
         placed++;
+      }
+      for (const { geo, mat, list } of parts.values()) {
+        const im = new THREE.InstancedMesh(geo, mat, list.length);
+        list.forEach((m, i) => im.setMatrixAt(i, m));
+        im.instanceMatrix.needsUpdate = true;
+        im.frustumCulled = false; // 整片分散在賽道四周，不用整組裁切
+        im.userData.decorShadow = decor !== 'buildings';
+        im.castShadow = im.userData.decorShadow && GFX_AT_LOAD === 'high';
+        scene.add(im);
+        decorMeshes.push(im);
       }
     })();
 
@@ -8021,7 +8071,7 @@
     // 隊伍外觀：車底光圈＋名牌（showTag=true 才掛名牌；有隊伍時名牌用隊伍色）
     function applyTeamLook(k, showTag) {
       if (k.teamRing) { if (k.teamRing.parent) k.teamRing.parent.remove(k.teamRing); k.teamRing = null; }
-      if (k.nameTag) { if (k.nameTag.parent) k.nameTag.parent.remove(k.nameTag); k.nameTag = null; }
+      if (k.nameTag) { disposeSprite(k.nameTag); k.nameTag = null; }
       if (k.team) {
         if (!teamRingGeo) teamRingGeo = new THREE.RingGeometry(1.75, 2.2, 40);
         if (!teamRingMats[k.team]) teamRingMats[k.team] = new THREE.MeshBasicMaterial({
@@ -9926,6 +9976,12 @@
     function animate(now) {
       requestAnimationFrame(animate);
       if (bgLoop.active) return; // 背景模式由計時器負責
+      const cap = fpsCap();
+      if (cap) { // 幀數上限：照固定節奏排（不會因為螢幕刷新不整除而掉到比上限低很多）
+        const iv = 1000 / cap;
+        if (now - lastDrawAt < iv - 1) return;
+        lastDrawAt = Math.max(lastDrawAt + iv, now - iv);
+      } else lastDrawAt = now;
       gameFrame(now, true);
     }
 
@@ -10039,6 +10095,10 @@
       updateRaceEnd();
 
       renderer.render(scene, camera);
+      gfxWatch(frameTime);
+      fpsShow.t += frameTime; fpsShow.n++;
+      if (fpsShow.t >= 1) { fpsShow.v = Math.round(fpsShow.n / fpsShow.t); fpsShow.t = 0; fpsShow.n = 0;
+        const el = document.getElementById('dbgFps'); if (el) el.textContent = `${fpsShow.v} FPS・${GFX_NAME[gfxLevel()]}・繪製 ${renderer.info.render.calls} 次`; }
     }
 
     // ---------- 背景分頁：瀏覽器會暫停 requestAnimationFrame ----------
@@ -10080,6 +10140,48 @@
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
     });
+
+    // 套用畫質：解析度倍率、陰影、特效量（抗鋸齒要重新整理才會變）
+    const GFX_PR = { high: 1.5, mid: 1, low: 0.75 };
+    const GFX_SHADOW = { high: 2048, mid: 1024, low: 0 };
+    function applyGfx() {
+      const lv = gfxLevel(), dpr = window.devicePixelRatio || 1;
+      renderer.setPixelRatio(lv === 'low' ? Math.min(dpr, 1) * GFX_PR.low : Math.min(dpr, GFX_PR[lv]));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      const sz = GFX_SHADOW[lv];
+      dirLight.castShadow = sz > 0;
+      renderer.shadowMap.type = lv === 'high' ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+      if (sz && dirLight.shadow.mapSize.x !== sz) {
+        dirLight.shadow.mapSize.set(sz, sz);
+        if (dirLight.shadow.map) { dirLight.shadow.map.dispose(); dirLight.shadow.map = null; }
+      }
+      decorMeshes.forEach(m => { m.castShadow = m.userData.decorShadow && lv === 'high'; });
+      gameData.fxQuality = lv === 'low' ? 'low' : 'high';
+      const b = document.getElementById('btnFxQuality');
+      if (b) b.textContent = '🖥️ 畫質：' + (gameData.gfx ? GFX_NAME[lv] : `自動（${GFX_NAME[lv]}）`);
+    }
+    applyGfx();
+    // 自動模式：比賽中每 4 秒看一次幀數，太低就降一級（不會自己升回去）
+    const gfxPerf = { t: 0, n: 0, skip: 3 };
+    function gfxWatch(frameTime) {
+      if (gameData.gfx || raceState !== 'RACING' || document.hidden) { gfxPerf.t = 0; gfxPerf.n = 0; return; }
+      if (gfxPerf.skip > 0) { gfxPerf.skip -= frameTime; return; } // 開跑頭幾秒有編譯著色器的卡頓，不算
+      gfxPerf.t += frameTime; gfxPerf.n++;
+      if (gfxPerf.t < 4) return;
+      const fps = gfxPerf.n / gfxPerf.t;
+      gfxPerf.t = 0; gfxPerf.n = 0;
+      const lv = gfxLevel();
+      const need = Math.min(42, (fpsCap() || 60) * 0.7); // 鎖 30 幀時門檻跟著降，不會被誤降畫質
+      if (fps < need && lv !== 'low') {
+        gameData.gfxAuto = lv === 'high' ? 'mid' : 'low';
+        saveGameData(); applyGfx(); gfxPerf.skip = 2;
+        showToast(`🖥️ 畫面不太順（約 ${Math.round(fps)} FPS），自動把畫質降到「${GFX_NAME[gameData.gfxAuto]}」`, 3500);
+      }
+    }
+    // 幀數上限（Esc 選單可調）：30／60／120／0＝不限制；預設 60（高更新率螢幕不要白白多畫一倍）
+    const FPS_CAPS = [30, 60, 120, 0];
+    function fpsCap() { return FPS_CAPS.includes(gameData.fpsCap) ? gameData.fpsCap : 60; }
+    let lastDrawAt = 0, fpsShow = { t: 0, n: 0, v: 0 };
 
     // ==========================================================
     // 多人連線（PeerJS）：房主開房 → 其他人輸入 4 碼房間碼加入
@@ -11038,8 +11140,13 @@
       sp.renderOrder = 10;
       return sp;
     }
+    function disposeSprite(sp) {
+      if (!sp) return;
+      if (sp.parent) sp.parent.remove(sp);
+      sp.traverse(o => { if (o.material) { if (o.material.map) o.material.map.dispose(); o.material.dispose(); } });
+    }
     function attachNameTag(k, name, bg = 'rgba(15,23,42,0.65)') {
-      if (k.nameTag && k.nameTag.parent) k.nameTag.parent.remove(k.nameTag);
+      if (k.nameTag) disposeSprite(k.nameTag);
       const st = k.stats && k.stats.stars ? k.stats.stars : 0;
       const sp = makeNameTagSprite((st ? '★' + st + ' ' : '') + name, k.typeId, bg);
       sp.position.set(0, 2.6, 0);
@@ -11050,14 +11157,14 @@
     function showEmote(id, emoji) {
       const k = karts.find(x => x.id === id);
       if (!k) return;
-      if (k.emoteSprite) k.mesh.remove(k.emoteSprite);
+      if (k.emoteSprite) disposeSprite(k.emoteSprite);
       const sp = makeTextSprite(emoji, 64, '#ffffff', null);
       sp.scale.multiplyScalar(2.2);
       sp.position.set(0, 4.2, 0);
       k.mesh.add(sp);
       k.emoteSprite = sp;
       clearTimeout(k.emoteTimeout);
-      k.emoteTimeout = setTimeout(() => { if (k.emoteSprite === sp) { k.mesh.remove(sp); k.emoteSprite = null; } }, 2200);
+      k.emoteTimeout = setTimeout(() => { if (k.emoteSprite === sp) { disposeSprite(sp); k.emoteSprite = null; } }, 2200);
     }
     function sendEmote(code) {
       if (!EMOTES[code] || raceState === 'GARAGE') return;
@@ -11965,8 +12072,12 @@
     document.getElementById('tpDecline').addEventListener('click', e => { if (e.target.closest('#tpNo')) closeTrollPack(); });
     document.getElementById('tpClose').addEventListener('click', closeTrollPack);
     document.getElementById('btnFxQuality').addEventListener('click', () => {
-      gameData.fxQuality = gameData.fxQuality === 'low' ? 'high' : 'low';
-      saveGameData();
+      const order = [undefined, 'high', 'mid', 'low'];
+      gameData.gfx = order[(order.indexOf(gameData.gfx) + 1) % order.length];
+      if (!gameData.gfx) { delete gameData.gfx; delete gameData.gfxAuto; }
+      const aaWant = gfxLevel() === 'high';
+      saveGameData(); applyGfx();
+      showToast(gameData.gfx ? `🖥️ 畫質：${GFX_NAME[gameData.gfx]}${aaWant !== (GFX_AT_LOAD === 'high') ? '（抗鋸齒重新整理後生效）' : ''}` : `🖥️ 畫質：自動（目前判斷為「${GFX_NAME[gfxLevel()]}」）`, 3000);
     });
 
     // ---------- 確認視窗 ----------
@@ -13398,6 +13509,8 @@
       document.getElementById('pmHint').textContent = gameData.hudHint === 'off' ? '關' : '開';
       document.getElementById('pmMap').textContent = MAP_POS_NAME[mapPos()];
       document.getElementById('pmDD').textContent = gameData.doubleDrift === false ? '關' : '開';
+      document.getElementById('pmFps').textContent = fpsCap() ? fpsCap() + ' FPS' : '不限制';
+      document.getElementById('pmGfx').textContent = gameData.gfx ? GFX_NAME[gfxLevel()] : `自動（${GFX_NAME[gfxLevel()]}）`;
       let html = '';
       for (const [a, label] of KEY_ACTIONS) {
         const wait = keyCapture && keyCapture.action === a;
@@ -13445,6 +13558,12 @@
     document.getElementById('pmEng').addEventListener('change', () => saveGameData());
     document.getElementById('pmVoice').addEventListener('click', () => { gameData.uncleVoice = gameData.uncleVoice === false; saveGameData(); renderPauseMenu(); });
     document.getElementById('pmHint').addEventListener('click', () => { gameData.hudHint = gameData.hudHint === 'off' ? 'on' : 'off'; saveGameData(); applyHudLayout(); renderPauseMenu(); });
+    document.getElementById('pmFps').addEventListener('click', () => {
+      gameData.fpsCap = FPS_CAPS[(FPS_CAPS.indexOf(fpsCap()) + 1) % FPS_CAPS.length];
+      saveGameData(); renderPauseMenu();
+      showToast(gameData.fpsCap ? `🎞️ 幀數上限 ${gameData.fpsCap} FPS${gameData.fpsCap > 60 ? '（螢幕要支援高更新率才有用，也比較吃顯卡）' : (gameData.fpsCap < 60 ? '（最省電、最不吃顯卡）' : '')}` : '🎞️ 幀數不限制：跟螢幕更新率一樣，最吃顯卡', 3000);
+    });
+    document.getElementById('pmGfx').addEventListener('click', () => { document.getElementById('btnFxQuality').click(); renderPauseMenu(); });
     document.getElementById('pmDD').addEventListener('click', () => {
       gameData.doubleDrift = gameData.doubleDrift === false; saveGameData(); renderPauseMenu();
       showToast(gameData.doubleDrift === false ? '雙甩已關閉：短暫放開 Shift 再按不會觸發' : '雙甩已開啟', 2200);
@@ -13487,12 +13606,12 @@
       if (k.mesh.userData.fx && k.mesh.userData.fx.uncleMore) lines = lines.concat(UNCLE_LINES.more);
       const text = lines[Math.floor(Math.random() * lines.length)];
       // 頭上的對話框
-      if (k.uncleBubble && k.uncleBubble.parent) k.uncleBubble.parent.remove(k.uncleBubble);
+      if (k.uncleBubble) disposeSprite(k.uncleBubble);
       const sp = makeTextSprite('💢 ' + text, 40, '#ffffff', 'rgba(185, 28, 28, 0.9)');
       const mine = k === playerKart; // 自己開阿伯：框更小、放低，不擋前面的路
       sp.position.set(0, mine ? 2.3 : 3.0, 0); sp.scale.multiplyScalar(mine ? 0.42 : 0.6);
       k.mesh.add(sp); k.uncleBubble = sp;
-      setTimeout(() => { if (k.uncleBubble === sp && sp.parent) sp.parent.remove(sp); }, 2300);
+      setTimeout(() => { if (k.uncleBubble === sp) { disposeSprite(sp); k.uncleBubble = null; } }, 2300);
       // 語音（瀏覽器內建語音合成；只播附近的阿伯）
       const near = k === playerKart || (playerKart && k.renderPos.distanceTo(playerKart.renderPos) < 35);
       if (!near || !gameData.gachaSound || gameData.uncleVoice === false || !window.speechSynthesis) return;
@@ -13548,7 +13667,7 @@
       document.getElementById('btnOpenGacha').title = dailyRaceText();
       document.getElementById('btnOpenGacha').classList.toggle('hot', gameData.gacha.boxes > 0);
       document.getElementById('ghStreak').textContent = `${gameData.gacha.streak}/7`;
-      document.getElementById('btnFxQuality').textContent = '✨ 特效：' + (gameData.fxQuality === 'low' ? '低' : '高');
+      { const lv = gfxLevel(); document.getElementById('btnFxQuality').textContent = '🖥️ 畫質：' + (gameData.gfx ? GFX_NAME[lv] : `自動（${GFX_NAME[lv]}）`); }
       document.getElementById('btnSound').textContent = gameData.gachaSound ? '🔊 音效：開' : '🔇 音效：關';
     }
     garageReady = true;
